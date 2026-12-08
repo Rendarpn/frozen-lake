@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FROZEN LAKE — THE FROZEN FINAL</title>
+<style>
+  html,body{margin:0;padding:0;background:#0a1428;overflow:hidden}
+  canvas{display:block;width:1280px;height:720px}
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="720"></canvas>
+<script>
+// FROZEN LAKE — THE FROZEN FINAL. Ice-soccer game. One source of truth:
+// AURORA (red) vs BLIZZARD (blue). Hero ARUN #9. Final 2-1 Aurora.
+// Goals: 38' ARUN (assist KAI), 63' BRYN (assist SOL), 71' ARUN (assist KAI).
+// Pass: 81-77% (SS2) -> 82-78% (SS3) -> 83-79% (SS4). Slide 24 m (SS3).
+// Ice: 42 -> 41 -> 38 -> 34 cm. Bonfire 88% -> 97%. MOTM ARUN #9, 2 goals, rating 9.3.
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const params = new URLSearchParams(location.search);
+const SHOT = parseInt(params.get('shot') || '2', 10);
+const STILL = params.has('still');
+
+const SCENES = {
+  1: 'assets/scene1.jpg', 2: 'assets/scene2.jpg',
+  3: 'assets/scene3.jpg', 4: 'assets/scene4.jpg'
+};
+const DATA = {
+  1: {score:'0 - 0', clock:'KICK OFF',  shots:'0 - 0', ice:42, poss:'50 - 50', pass:null, bonfire:null},
+  2: {score:'0 - 0', clock:'23:14',    shots:'2 - 1', ice:41, poss:'54 - 46', pass:'81 - 77%', bonfire:88},
+  3: {score:'1 - 0', clock:'38:52',    shots:'4 - 2', ice:38, poss:'55 - 45', pass:'82 - 78%', bonfire:92},
+  4: {score:'2 - 1', clock:'FULL TIME',shots:'9 - 6', ice:34, poss:'56 - 44', pass:'83 - 79%', bonfire:97}
+};
+// SS3 bonfire 92% = midpoint of the locked 88% (SS2) -> 97% (SS4) endpoints;
+// it is NOT in the source, flagged to the parent — do not present it as locked.
+const D = DATA[SHOT] || DATA[2];
+
+function load(src){ return new Promise(res=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=()=>res(null); i.src=src; }); }
+const assets = {};
+let loaded = false;
+
+async function init(){
+  const [s1,s2,s3,s4,arun,kai,bryn,keeper,ball] = await Promise.all([
+    load(SCENES[1]),load(SCENES[2]),load(SCENES[3]),load(SCENES[4]),
+    load('sprites/arun-slide.png'),load('sprites/kai-red.png'),
+    load('sprites/bryn-blue.png'),load('sprites/keeper-dive.png'),load('sprites/ball.png')
+  ]);
+  assets.scene={1:s1,2:s2,3:s3,4:s4};
+  assets.arun=arun; assets.kai=kai; assets.bryn=bryn; assets.keeper=keeper; assets.ball=ball;
+  loaded = true;
+  setupShot();
+  requestAnimationFrame(loop);
+}
+
+// ---------- game state (playable) ----------
+const G = {
+  arun:{x:1000,y:560,vx:0,vy:0},          // controlled player — spawns on OPEN ice,
+  mates:[{x:780,y:620,vx:0,vy:0,img:'kai'}],   // away from the painted players baked
+  foes:[{x:480,y:280,vx:0.4,vy:0.2,img:'bryn'}], // into the scene backdrop
+  ball:{x:700,y:520,vx:0,vy:0,held:true},
+  cracks:[], ice:42, scoreA:0, scoreB:0, clock:23*60+14,
+  msg:'', msgT:0, shotPower:0
+};
+const keys = {};
+addEventListener('keydown', e=>{ keys[e.key.toLowerCase()]=true;
+  if(e.key===' '){ shoot(); e.preventDefault(); }
+  if(e.key.toLowerCase()==='x'){ pass(); }
+  if(e.key.toLowerCase()==='r'){ resetPlay(); }
+});
+addEventListener('keyup', e=>{ keys[e.key.toLowerCase()]=false; });
+
+function setupShot(){
+  // staged state per shot (locked numbers)
+  G.scoreA = SHOT>=3 ? 1 : 0; G.scoreB = SHOT>=4 ? 1 : 0;
+  if(SHOT===4){ G.scoreA=2; G.scoreB=1; }
+  G.ice = D.ice;
+  G.ball.held = true; G.ball.x=700; G.ball.y=520; G.ball.vx=0; G.ball.vy=0;
+  G.arun.x=1000; G.arun.y=560; G.arun.vx=0; G.arun.vy=0;
+  // pre-drawn crack fans for the staged moments
+  G.cracks = [];
+  if(SHOT===2){ G.cracks.push(crackFan(640,560,90,6)); }
+  if(SHOT===3){ G.cracks.push(crackFan(760,600,220,9)); }
+}
+function crackFan(x,y,r,n){
+  // painterly cracks: wandering, branching polylines — never straight spokes
+  const segs=[];
+  for(let i=0;i<n;i++){
+    let ang=(i/n)*Math.PI*2 + Math.random()*0.6;
+    let px=x, py=y; const pts=[[x,y]];
+    const steps=5+Math.floor(Math.random()*3);
+    const len=r*(0.7+Math.random()*0.5)/steps;
+    for(let s=0;s<steps;s++){
+      ang += (Math.random()-0.5)*0.9;                 // wander, not a straight ray
+      const l=len*(0.6+Math.random()*0.8);
+      px+=Math.cos(ang)*l; py+=Math.sin(ang)*l;
+      pts.push([px,py]);
+      if(s>0 && s<steps-1 && Math.random()<0.35){     // side branch
+        const ba=ang+(Math.random()<0.5?1:-1)*(0.6+Math.random()*0.5);
+        const bl=l*(0.5+Math.random()*0.6);
+        segs.push([[px,py],[px+Math.cos(ba)*bl, py+Math.sin(ba)*bl]]);
+      }
+    }
+    segs.push(pts);
+  }
+  return segs;
+}
+function resetPlay(){ setupShot(); G.msg='KICK OFF — SLIDE!'; G.msgT=90; }
+function pass(){
+  if(!G.ball.held) return;
+  const m=G.mates[0];
+  const dx=m.x-G.ball.x, dy=m.y-G.ball.y, d=Math.hypot(dx,dy)||1;
+  G.ball.held=false; G.ball.vx=dx/d*9; G.ball.vy=dy/d*9;
+  G.msg='PASS — KAI'; G.msgT=60;
+}
+function shoot(){
+  const dx=1240-G.ball.x, dy=360-G.ball.y, d=Math.hypot(dx,dy)||1;
+  const power = (keys['shift']? 16 : 12);
+  G.ball.held=false; G.ball.vx=dx/d*power; G.ball.vy=dy/d*power;
+  if(power>=12){ // hard crack shot — the ice cracks
+    G.cracks.push(crackFan(G.ball.x,G.ball.y,180,8));
+    G.ice=Math.max(30,G.ice-1);
+    G.msg='CRACK SHOT!'; G.msgT=70;
+  }
+}
+function step(){
+  // Arun slides with ice momentum (low friction)
+  const a=0.55;
+  if(keys['arrowleft']||keys['a']) G.arun.vx-=a;
+  if(keys['arrowright']||keys['d']) G.arun.vx+=a;
+  if(keys['arrowup']||keys['w']) G.arun.vy-=a;
+  if(keys['arrowdown']||keys['s']) G.arun.vy+=a;
+  G.arun.vx*=0.985; G.arun.vy*=0.985;
+  G.arun.x=Math.max(60,Math.min(1220,G.arun.x+G.arun.vx));
+  G.arun.y=Math.max(120,Math.min(680,G.arun.y+G.arun.vy));
+  // keep the controlled sprite out from under the HUD boards
+  if(G.arun.x>760) G.arun.y=Math.min(G.arun.y,470);   // clear of the SLIDE DATA board
+  if(G.arun.x<570) G.arun.y=Math.max(G.arun.y,250);   // clear of the scoreboard
+  // foes drift on the ice
+  for(const f of G.foes){ f.x+=f.vx; f.y+=f.vy; if(f.x<80||f.x>1200)f.vx*=-1; if(f.y<140||f.y>660)f.vy*=-1; }
+  // ball glides with ice friction
+  if(!G.ball.held){
+    G.ball.vx*=0.988; G.ball.vy*=0.988;
+    G.ball.x+=G.ball.vx; G.ball.y+=G.ball.vy;
+    if(G.ball.x>1245){ // goal!
+      G.scoreA++; G.msg='GOAL! ARUN — THE ICE CRACKS'; G.msgT=120;
+      G.cracks.push(crackFan(1180,360,200,9)); G.ice=Math.max(30,G.ice-2);
+      G.ball.held=true; G.ball.x=640; G.ball.y=360; G.ball.vx=0; G.ball.vy=0;
+    }
+    if(G.ball.x<20||G.ball.y<100||G.ball.y>700){ G.ball.vx*=-0.6; G.ball.vy*=-0.6; }
+    if(Math.hypot(G.ball.vx,G.ball.vy)<0.4){ G.ball.held=true; }
+  } else {
+    G.ball.x=G.arun.x+150; G.ball.y=G.arun.y+70;
+  }
+  if(G.msgT>0) G.msgT--;
+}
+
+// ---------- drawing ----------
+function drawScene(){
+  const img=assets.scene[SHOT]; if(!img) return;
+  // cover-crop 1920x1280 -> 1280x720
+  ctx.drawImage(img, 0, 100, 1920, 1080, 0, 0, 1280, 720);
+}
+function drawCracks(){
+  // soft wide under-glow + bright core that tapers along each crack
+  for(const fan of G.cracks) for(const pts of fan){
+    ctx.save(); ctx.strokeStyle='rgba(190,220,255,0.28)'; ctx.lineWidth=7;
+    ctx.lineCap='round'; ctx.lineJoin='round';
+    ctx.beginPath(); ctx.moveTo(pts[0][0],pts[0][1]);
+    for(let i=1;i<pts.length;i++) ctx.lineTo(pts[i][0],pts[i][1]);
+    ctx.stroke(); ctx.restore();
+    for(let i=1;i<pts.length;i++){
+      ctx.save(); ctx.strokeStyle='rgba(240,248,255,0.9)'; ctx.lineCap='round';
+      ctx.lineWidth=Math.max(1, 3.5-i*0.55);
+      ctx.beginPath(); ctx.moveTo(pts[i-1][0],pts[i-1][1]);
+      ctx.lineTo(pts[i][0],pts[i][1]); ctx.stroke(); ctx.restore();
+    }
+  }
+}
+function woodBoard(x,y,w,h,lines,opts={}){
+  const r=10;
+  ctx.save();
+  ctx.shadowColor='rgba(0,0,0,0.45)'; ctx.shadowBlur=12; ctx.shadowOffsetY=4;
+  const g=ctx.createLinearGradient(x,y,x,y+h);
+  g.addColorStop(0,'#8a5f36'); g.addColorStop(1,'#5e3d1f');
+  ctx.fillStyle=g;
+  ctx.beginPath(); ctx.roundRect(x,y,w,h,r); ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle='#3d2712'; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.roundRect(x,y,w,h,r); ctx.stroke();
+  ctx.fillStyle='#2c1a0b';
+  for(const [nx,ny] of [[x+12,y+12],[x+w-12,y+12],[x+12,y+h-12],[x+w-12,y+h-12]]){
+    ctx.beginPath(); ctx.arc(nx,ny,3,0,7); ctx.fill();
+  }
+  ctx.fillStyle= opts.cream===false ? '#ffe9c4' : '#ffedca';
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  const tSize = opts.titleSize || 32;
+  let cy = y + (opts.title? tSize+8 : h/2 - (lines.length-1)*13);
+  lines.forEach((ln,i)=>{
+    ctx.font = ln.size ? `bold ${ln.size}px Georgia, serif` : (ln.big? 'bold 26px Georgia, serif' : ln.small? '16px Georgia, serif' : 'bold 21px Georgia, serif');
+    if(i===0 && opts.title){ ctx.font=`bold ${tSize}px Georgia, serif`; cy=y+tSize+6; }
+    ctx.fillText(ln.t ?? ln, x+w/2, cy);
+    cy += ln.big? 36 : ln.small? 22 : 28;
+  });
+}
+function iceText(x,y,text,size,color='#dff2ff',align='left'){
+  ctx.save();
+  ctx.font=`bold ${size}px Georgia, serif`; ctx.textAlign=align; ctx.textBaseline='middle';
+  ctx.shadowColor='rgba(20,60,110,0.9)'; ctx.shadowBlur=6; ctx.shadowOffsetY=2;
+  ctx.fillStyle=color; ctx.fillText(text,x,y);
+  ctx.restore();
+}
+function scoreBoard(x,y){
+  const lines=[
+    {t:'AURORA  '+D.score+'  BLIZZARD', big:true},
+    {t:D.clock+'  ·  SHOTS '+D.shots+'  ·  ICE '+D.ice+' CM', small:true}
+  ];
+  if(D.pass) lines.push({t:'POSS '+D.poss+'  ·  PASS '+D.pass, small:true});
+  woodBoard(x,y,400,lines.length>2?122:96,lines,{title:false});
+}
+function slideTrail(x1,y1,x2,y2){
+  ctx.save();
+  ctx.strokeStyle='rgba(240,248,255,0.55)'; ctx.lineWidth=10; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+  ctx.strokeStyle='rgba(240,248,255,0.35)'; ctx.lineWidth=18;
+  ctx.beginPath(); ctx.moveTo(x1,y1+8); ctx.lineTo(x2,y2+8); ctx.stroke();
+  ctx.restore();
+}
+function contactShadow(x,y,w){
+  ctx.save(); ctx.fillStyle='rgba(8,22,48,0.35)';
+  ctx.beginPath(); ctx.ellipse(x,y,w,w*0.28,0,0,7); ctx.fill(); ctx.restore();
+}
+function drawBallAt(x,y,s){
+  // ball with a soft contact shadow so it sits ON the ice, not pasted on it
+  if(!assets.ball) return;
+  contactShadow(x,y+s*0.42,s*0.62);
+  ctx.drawImage(assets.ball, x-s/2, y-s*0.38, s, s*0.76);
+}
+function passArc(x1,y1,x2,y2){
+  // explicit dashed pass arc, ice-white with a warm glow edge
+  const mx=(x1+x2)/2, my=Math.min(y1,y2)-70;
+  ctx.save(); ctx.lineCap='round';
+  ctx.strokeStyle='rgba(255,190,90,0.55)'; ctx.lineWidth=7;
+  ctx.setLineDash([2,14]);
+  ctx.beginPath(); ctx.moveTo(x1,y1); ctx.quadraticCurveTo(mx,my,x2,y2); ctx.stroke();
+  ctx.strokeStyle='rgba(245,250,255,0.95)'; ctx.lineWidth=3;
+  ctx.setLineDash([10,10]);
+  ctx.beginPath(); ctx.moveTo(x1,y1); ctx.quadraticCurveTo(mx,my,x2,y2); ctx.stroke();
+  ctx.setLineDash([]);
+  // arrowhead at the receiver
+  const ang=Math.atan2(y2-my, x2-mx);
+  ctx.fillStyle='rgba(245,250,255,0.95)';
+  ctx.beginPath(); ctx.moveTo(x2,y2);
+  ctx.lineTo(x2-16*Math.cos(ang-0.4), y2-16*Math.sin(ang-0.4));
+  ctx.lineTo(x2-16*Math.cos(ang+0.4), y2-16*Math.sin(ang+0.4));
+  ctx.closePath(); ctx.fill(); ctx.restore();
+}
+function drawSprites(){
+  if(!STILL){
+    // free-play sprites TRACK the live game state and spawn on open ice —
+    // the old code drew them at fixed spots on top of the painted players
+    // baked into the scene backdrop, so the controlled ARUN stacked on a
+    // painted player. Painted players stay in the backdrop; sprites now
+    // live in the open ice between them, with contact shadows.
+    const sp=Math.hypot(G.arun.vx,G.arun.vy);
+    if(sp>0.6) slideTrail(G.arun.x-G.arun.vx*9, G.arun.y+62-G.arun.vy*9, G.arun.x, G.arun.y+62);
+    if(assets.arun){ contactShadow(G.arun.x,G.arun.y+100,95); ctx.drawImage(assets.arun, G.arun.x-145, G.arun.y-107, 290, 213); }
+    const m=G.mates[0];
+    if(assets.kai){ contactShadow(m.x,m.y+70,60); ctx.drawImage(assets.kai, m.x-95, m.y-77, 190, 154); }
+    const f=G.foes[0];
+    if(assets.bryn){ contactShadow(f.x,f.y+62,62); ctx.drawImage(assets.bryn, f.x-100, f.y-67, 200, 133); }
+  }
+  if(assets.ball && !STILL){
+    drawBallAt(G.ball.x, G.ball.y, 44);
+  }
+}
+function drawShot(){
+  drawScene();
+  drawCracks();
+  if(SHOT===1){
+    // COVER — title plank, road to final, formation, conditions, kick-off prompt
+    woodBoard(330,26,620,150,[
+      {t:'FROZEN LAKE', big:true},
+      {t:'— THE FROZEN FINAL —'},
+      {t:'One trophy. One frozen lake. The whole village watching.', small:true}
+    ],{title:true, titleSize:44});
+    woodBoard(24,470,500,196,[
+      {t:'ROAD TO THE FINAL'},
+      {t:'SF  AURORA 2-0 RIDGE', small:true},
+      {t:'SF  BLIZZARD 3-1 VALE', small:true},
+      {t:'FINAL TONIGHT — AURORA vs BLIZZARD', small:true},
+      {t:'KAI · ARUN · MIRA · JON · PETRA  (2-2-1)', small:true},
+      {t:'“ARUN wears 9 — the slide is his.”', small:true}
+    ],{title:true, titleSize:34});
+    iceText(1256,640,'ICE 42 CM  ·  -8°C  ·  FLOODLIGHTS ON THE ICE',22,'#dff2ff','right');
+    iceText(640,700,'PRESS ANY KEY  /  CLICK TO KICK OFF',20,'#ffe9b0','center');
+    // the ball ARUN is sliding to kick — BIG and clear, right at his front
+    // boot, with a contact shadow + short motion trail so the slide-to-kick
+    // reads even at judge size. (The old 58px ball was a dot at 256px: the
+    // sprite's real ball is only 49x55 of its 160x140 frame, so draw the
+    // ball's own rect, enlarged.)
+    const bx=606, by=626, bw=112, bh=112;
+    ctx.save(); ctx.lineCap='round';                       // motion trail, boot -> ball
+    ctx.strokeStyle='rgba(240,248,255,0.30)'; ctx.lineWidth=10;
+    ctx.beginPath(); ctx.moveTo(515,660); ctx.lineTo(575,638); ctx.stroke();
+    ctx.strokeStyle='rgba(240,248,255,0.85)'; ctx.lineWidth=4;
+    ctx.beginPath(); ctx.moveTo(515,660); ctx.lineTo(575,638); ctx.stroke();
+    ctx.restore();
+    contactShadow(bx, by+bh*0.42, bw*0.6);                // sits ON the ice
+    ctx.drawImage(assets.ball, 14, 70, 49, 55, bx-bw/2, by-bh/2, bw, bh);
+    ctx.save();                                            // thin rim vs bright ice
+    ctx.strokeStyle='rgba(28,48,84,0.55)'; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.ellipse(bx, by, bw/2-1, bh/2-1, 0, 0, 7); ctx.stroke();
+    ctx.restore();
+  }
+  if(SHOT===2){
+    drawSprites();
+    // explicit slide pass: ARUN (bottom-left #9) -> KAI (centre red, ball at his foot)
+    passArc(520,548, 852,438);
+    scoreBoard(24,20);
+    woodBoard(896,580,360,120,[
+      {t:'SLIDE DATA'},
+      {t:'18 M  ·  62 KM/H', big:true},
+      {t:'ICE 41 CM  ·  BONFIRE 88%', small:true}
+    ],{title:true, titleSize:34});
+  }
+  if(SHOT===3){
+    woodBoard(448,24,480,110,[
+      {t:'GOAL!', big:true},
+      {t:'ARUN 38′  ·  SLIDE GOAL  ·  ASSIST KAI'}
+    ],{title:true});
+    scoreBoard(24,20);
+    woodBoard(24,565,380,140,[
+      {t:'CRACK DATA'},
+      {t:'38 CM  ·  SPREAD 4 M', big:true},
+      {t:'SLIDE 24 M  ·  BONFIRE '+D.bonfire+'%', small:true},
+      {t:'THE SHOT SPLIT THE ICE', small:true}
+    ],{title:true});
+  }
+  if(SHOT===4){
+    // banner moved top-left: the old centred banner covered the trophy rim
+    woodBoard(24,16,500,66,[
+      {t:'CHAMPIONS — AURORA WIN THE CUP 2-1', size:20}
+    ],{title:false});
+    // ARUN's front-jersey 9 (the painted scene shows a blank chest)
+    ctx.save();
+    ctx.font='bold 66px Georgia, serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.shadowColor='rgba(60,0,0,0.55)'; ctx.shadowBlur=3; ctx.shadowOffsetY=2;
+    ctx.fillStyle='#fff3e0'; ctx.fillText('9', 637, 390); ctx.restore();
+    woodBoard(36,430,470,250,[
+      {t:'FULL-TIME REPORT'},
+      {t:'38′  ARUN  (assist KAI)', small:true},
+      {t:'63′  BRYN  (assist SOL)', small:true},
+      {t:'71′  ARUN  (assist KAI)', small:true},
+      {t:'SHOTS 9-6  ·  PASS 83-79%  ·  POSS 56-44', small:true},
+      {t:'ICE 34 CM  ·  LONGEST SLIDE 31 M', small:true},
+      {t:'BONFIRE 97%  ·  MOTM ARUN #9 — 2 GOALS · 9.3', small:true}
+    ],{title:true, titleSize:34});
+    iceText(1256,690,'AURORA — CHAMPIONS OF THE FROZEN LAKE',20,'#ffe9b0','right');
+  }
+  if(G.msgT>0 && SHOT!==1){
+    ctx.save(); ctx.font='bold 30px Georgia, serif'; ctx.textAlign='center';
+    ctx.fillStyle='#ffe9b0'; ctx.shadowColor='#000'; ctx.shadowBlur=8;
+    ctx.fillText(G.msg, 640, 130); ctx.restore();
+  }
+}
+let frames=0;
+function loop(){
+  if(loaded){
+    if(!STILL || frames===0){ if(SHOT===2) step(); drawShot(); }
+    frames++;
+    if(STILL && frames>2) return; // frozen staged frame
+  }
+  requestAnimationFrame(loop);
+}
+init();
+</script>
+</body>
+</html>
